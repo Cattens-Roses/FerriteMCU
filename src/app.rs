@@ -324,6 +324,7 @@ impl FerriteMCU {
             term: TermState::new(),
             embedded: EmbeddedState::default(),
         };
+        me.load_embedded_settings();
         me.refresh(cx);
         #[cfg(target_os = "linux")]
         {

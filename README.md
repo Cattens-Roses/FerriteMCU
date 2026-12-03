@@ -20,6 +20,11 @@ output in the IDE. Flash and Debug first build the current Cargo project. Flash 
 the selected serial port; Debug uses a supported JTAG probe to load the ELF and start the target.
 The current Debug action starts the target but does not yet provide source breakpoints or stepping.
 
+Board settings are saved automatically in `.ferrite/board.json` inside each project and restored
+when it is reopened. This includes the target chip, selected serial port, build profile, baud rates,
+monitor preference, and bootloader image path. Bootloader paths inside the project are stored
+relative to its root. A temporarily disconnected board does not clear the saved serial port.
+
 Toolchain setup downloads and configures Espressif components using the espup library. Restart
 FerriteMCU after setup so newly installed toolchain environment settings are picked up. A board
 must be connected for flashing or serial monitoring, and a JTAG debug probe is required for Debug.

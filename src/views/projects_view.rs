@@ -485,6 +485,7 @@ impl FerriteMCU {
         self.stop_lsp_project(cx);
         self.stop_embedded_monitor(cx);
         self.repo_root = Some(path.clone());
+        self.load_embedded_settings();
         self.refresh_embedded_ports(cx);
         if let Some(s) = self.project_sessions.remove(&path) {
             self.mode = s.mode;

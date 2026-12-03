@@ -147,6 +147,29 @@ impl FerriteMCU {
                     ),
             )
             .child(
+                ui::icon_btn("term-copy-all", 24.0)
+                    .tooltip(ui::tip("Copy all terminal text, including scrollback"))
+                    .child(
+                        svg()
+                            .path("icons/clipboard.svg")
+                            .size(px(14.0))
+                            .text_color(t.line_number),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(terminal) =
+                                this.term.tabs.get(this.term.panel.active).cloned()
+                            {
+                                terminal.update(
+                                    cx,
+                                    super::super::widgets::terminal::TerminalView::copy_all,
+                                );
+                            }
+                        }),
+                    ),
+            )
+            .child(
                 ui::icon_btn("term-clear", 24.0)
                     .tooltip(ui::tip("Clear terminal output"))
                     .child(

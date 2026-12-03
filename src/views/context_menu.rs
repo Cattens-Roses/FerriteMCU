@@ -80,6 +80,7 @@ impl MenuTarget {
         match self {
             MenuTarget::RollbackFile(_) => Some(ModalKind::Rollback),
             MenuTarget::PushFile(_) => Some(ModalKind::Push),
+            MenuTarget::BoardSetting(_) => Some(ModalKind::EspBoard),
             MenuTarget::LhRow | MenuTarget::LhPath(..) => Some(ModalKind::LocalHistory),
             _ => None,
         }
@@ -105,6 +106,7 @@ impl FerriteMCU {
             entries,
             hl: None,
             sub_hl: None,
+            scroll: ScrollHandle::new(),
         });
         // Take keyboard focus on the next frame of the hosting window (see
         // `focus_menu_if_pending`) — the panel isn't in the element tree yet.
@@ -227,6 +229,9 @@ impl FerriteMCU {
                 *submenu = None;
             }
             *hl = next;
+            if let Some(row) = next {
+                m.scroll.scroll_to_item(row);
+            }
         }
         cx.notify();
     }
@@ -620,6 +625,7 @@ impl FerriteMCU {
                     this.start_embedded_operation(super::embedded::EmbeddedOperation::Debug, cx);
                 }));
             }
+            MenuTarget::BoardSetting(picker) => out = self.embedded_picker_entries(*picker),
             // Same compare options as the header dropdown, applied to the right-clicked
             // commit (`HistoryCompare`) or file row (`HistoryFile` — the file stays selected).
             MenuTarget::HistoryCompare(idx) | MenuTarget::HistoryFile(idx) => {
@@ -766,6 +772,7 @@ impl FerriteMCU {
             .collect();
 
         let panel = panel_chrome(div())
+            .id("context-menu-panel")
             .track_focus(&self.menu_focus)
             .key_context("ContextMenu")
             .on_action(cx.listener(Self::menu_up))
@@ -778,6 +785,11 @@ impl FerriteMCU {
             .min_w(px(160.0))
             .font_family(theme::font::ui_family())
             .text_size(px(t.ui_font_size))
+            .when(matches!(menu.target, MenuTarget::BoardSetting(_)), |d| {
+                d.max_h(px(320.0))
+                    .overflow_y_scroll()
+                    .track_scroll(&menu.scroll)
+            })
             .children(rows);
 
         // Backdrop: any click (incl. right elsewhere) dismisses the menu. `occlude()` makes it
@@ -919,6 +931,7 @@ fn menu_row(
     let t = theme::get();
     div()
         .id(id)
+        .flex_shrink_0()
         .flex()
         .flex_row()
         .items_center()

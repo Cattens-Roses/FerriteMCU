@@ -111,6 +111,7 @@ actions!(
         TerminalBackspace,
         TerminalEscape,
         TerminalCopy,
+        TerminalCopyAll,
         TerminalPaste,
         TerminalFind,
         DeleteFile,
@@ -457,6 +458,7 @@ fn apply_keymap(cx: &mut App, km: &Keymap) {
         // ⌘C / ⌘V copy and paste in the terminal — the root binds them to the file tree's
         // copy / paste, which would swallow them.
         KeyBinding::new(&term("c"), TerminalCopy, Some("Terminal")),
+        KeyBinding::new(terminal_copy_all_key(), TerminalCopyAll, Some("Terminal")),
         KeyBinding::new(&term("v"), TerminalPaste, Some("Terminal")),
     ]);
     // In-editor find / replace (fixed keys). ⌘G / ⇧⌘G cycle the matches on macOS; elsewhere
@@ -522,6 +524,16 @@ const TERMINAL_MOD: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-shift"
 };
+
+/// Keep Copy All separate from `AltGr` character input on Windows/Linux layouts.
+#[cfg(feature = "terminal")]
+pub(crate) fn terminal_copy_all_key() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "cmd-alt-c"
+    } else {
+        "ctrl-shift-insert"
+    }
+}
 
 fn bind_app<A: gpui::Action>(cx: &mut App, km: &Keymap, name: &str, action: A) {
     if let Some(k) = km.key_for(name) {
@@ -745,6 +757,8 @@ enum MenuTarget {
     Projects,
     /// Build / debug actions behind the titlebar's flash dropdown.
     EmbeddedActions,
+    /// A shared popup selector hosted by the native Board Settings window.
+    BoardSetting(EmbeddedPicker),
 }
 
 struct ContextMenu {
@@ -759,6 +773,8 @@ struct ContextMenu {
     hl: Option<usize>,
     /// Highlighted row inside the open submenu — `Some` once the keyboard is in it.
     sub_hl: Option<usize>,
+    /// Each popup starts with its own scroll position; keyboard selection stays visible.
+    scroll: ScrollHandle,
 }
 
 /// A context-menu flyout submenu (the "New ▸" / "Git ▸" rows).
@@ -2107,14 +2123,13 @@ struct EmbeddedState {
     chip: &'static str,
     ports: Vec<String>,
     selected_port: Option<String>,
-    board_picker_open: bool,
-    port_picker_open: bool,
     advanced_open: bool,
-    advanced_picker: Option<EmbeddedAdvancedPicker>,
     release_build: bool,
     flash_baud_rate: u32,
     monitor_baud_rate: u32,
     monitor_after_flash: bool,
+    bootloader_path: Option<PathBuf>,
+    board_info: Option<EspBoardInfo>,
     busy: Option<String>,
     message: String,
     monitor_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -2126,14 +2141,13 @@ impl Default for EmbeddedState {
             chip: "esp32c3",
             ports: Vec::new(),
             selected_port: None,
-            board_picker_open: false,
-            port_picker_open: false,
             advanced_open: false,
-            advanced_picker: None,
             release_build: false,
             flash_baud_rate: 460_800,
             monitor_baud_rate: 115_200,
             monitor_after_flash: false,
+            bootloader_path: None,
+            board_info: None,
             busy: None,
             message: "ESP tools ready".into(),
             monitor_stop: None,
@@ -2141,8 +2155,16 @@ impl Default for EmbeddedState {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum EmbeddedAdvancedPicker {
+struct EspBoardInfo {
+    port: String,
+    chip: espflash::target::Chip,
+    details: Option<espflash::flasher::DeviceInfo>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EmbeddedPicker {
+    Board,
+    SerialPort,
     BuildProfile,
     FlashBaud,
     MonitorBaud,
@@ -2377,6 +2399,13 @@ impl ModalWindow {
                 // Closing Settings mid-record must not leave the keystroke capture running.
                 if kind == ModalKind::Settings {
                     k.stop_key_recording();
+                }
+                if kind == ModalKind::EspBoard
+                    && k.context_menu
+                        .as_ref()
+                        .is_some_and(|menu| menu.target.host() == Some(kind))
+                {
+                    k.close_menu(kcx);
                 }
             });
         })
@@ -3966,6 +3995,9 @@ mod gpui_smoke_tests {
         run(&["init", "-q"]);
         run(&["config", "user.email", "t@t.t"]);
         run(&["config", "user.name", "t"]);
+        // These navigation/history fixtures contain only source files. Project-local
+        // board settings have their own persistence tests and must not become a diff row.
+        std::fs::write(dir.join(".git/info/exclude"), ".ferrite/\n").unwrap();
         std::fs::write(dir.join("app.tsx"), "const a = 1;\n").unwrap();
         run(&["add", "."]);
         run(&["commit", "-qm", "init"]);

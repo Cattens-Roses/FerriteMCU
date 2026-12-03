@@ -745,30 +745,14 @@ impl TerminalView {
     /// The snapshot is bounded by Alacritty's configured scrollback size.
     pub(crate) fn scrollback_text(&self) -> String {
         let term = self.term.lock();
-        let grid = term.grid();
-        let first = term.topmost_line();
-        let mut output = String::new();
-        let mut line_number = first;
-        let mut line = String::new();
-        for cell in grid.iter_from(GridPoint::new(first, Column(0))) {
-            if cell.point.line != line_number {
-                while line.ends_with(' ') {
-                    line.pop();
-                }
-                output.push_str(&line);
-                output.push('\n');
-                line.clear();
-                line_number = cell.point.line;
-            }
-            if !cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-                line.push(if cell.c == '\0' { ' ' } else { cell.c });
-            }
-        }
-        while line.ends_with(' ') {
-            line.pop();
-        }
-        output.push_str(&line);
-        output
+        // Alacritty joins soft-wrapped rows and preserves combining/wide characters.
+        // Empty display rows at the bottom are terminal padding, not log output.
+        term.bounds_to_string(
+            GridPoint::new(term.topmost_line(), Column(0)),
+            GridPoint::new(term.bottommost_line(), term.last_column()),
+        )
+        .trim_end_matches('\n')
+        .to_owned()
     }
 
     /// Clear the current (unsubmitted) command-line input — the shell's "kill whole line".
@@ -1097,6 +1081,14 @@ impl TerminalView {
         }
     }
 
+    /// Copy the retained scrollback and live screen without changing the selection.
+    pub(crate) fn copy_all(&mut self, cx: &mut Context<Self>) {
+        let text = self.scrollback_text();
+        if !text.is_empty() {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
+    }
+
     /// The link at a window-space position — an OSC-8 hyperlink if the cell carries one,
     /// else a URL or file path scanned out of that grid row. `None` off the drawn rows.
     fn link_at(&self, pos: gpui::Point<Pixels>) -> Option<Link> {
@@ -1394,6 +1386,9 @@ impl Render for TerminalView {
             .on_action(cx.listener(|this, _: &crate::TerminalCopy, _w, cx| {
                 this.copy_selection(cx);
             }))
+            .on_action(cx.listener(|this, _: &crate::TerminalCopyAll, _w, cx| {
+                this.copy_all(cx);
+            }))
             .on_action(cx.listener(|this, _: &crate::TerminalPaste, _w, cx| this.paste(cx)))
             // Pin the mono font + a fixed size so the cell metrics the element measures (the
             // `M` advance) match the glyphs it actually shapes — otherwise the cursor, placed
@@ -1622,6 +1617,21 @@ impl TerminalView {
                         }),
                     )
                 }),
+            )
+            .child(
+                item(
+                    "Copy All",
+                    crate::pretty_key(crate::terminal_copy_all_key()),
+                    true,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _e, _w, cx| {
+                        cx.stop_propagation();
+                        close(this, cx);
+                        this.copy_all(cx);
+                    }),
+                ),
             )
             .child(item("Paste", term_key("v"), true).on_mouse_down(
                 MouseButton::Left,
@@ -2363,6 +2373,81 @@ const ANSI_PALETTE: [Rgb; 16] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn copy_all_includes_history_and_unicode_without_altering_selection(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let view = cx.new(TerminalView::output_only);
+        view.update(cx, |view, cx| {
+            view.term.lock().resize(TermSize::new(12, 3));
+            let lines: Vec<_> = (0..35)
+                .map(|i| format!("line {i}: e\u{301} 界 and wrapped text"))
+                .collect();
+            view.write_output(&format!("\x1b[31m{}\x1b[0m", lines.join("\n")), cx);
+            let selected = {
+                let mut term = view.term.lock();
+                assert!(term.grid().history_size() > 0);
+                term.scroll_display(Scroll::Delta(2));
+                let start = GridPoint::new(term.topmost_line(), Column(0));
+                let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
+                selection.update(GridPoint::new(start.line, Column(3)), Side::Right);
+                term.selection = Some(selection);
+                term.selection_to_string()
+            };
+            let offset = view.term.lock().grid().display_offset();
+            view.copy_all(cx);
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some(lines.join("\n").as_str())
+            );
+            assert_eq!(view.term.lock().selection_to_string(), selected);
+            assert_eq!(view.term.lock().grid().display_offset(), offset);
+        });
+    }
+
+    #[gpui::test]
+    fn copy_all_empty_terminal_preserves_clipboard(cx: &mut gpui::TestAppContext) {
+        let view = cx.new(TerminalView::output_only);
+        view.update(cx, |view, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("keep".into()));
+            view.copy_all(cx);
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some("keep")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn copy_all_shortcut_copies_output_without_selection(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::apply_keymap(cx, &crate::Keymap::default()));
+        let win = cx.add_window(|_, cx| TerminalView::output_only(cx));
+        win.update(cx, |view, window, cx| {
+            view.write_output("all terminal output", cx);
+            window.focus(&view.focus);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(win.into(), |_, window, cx| {
+            let key = crate::terminal_copy_all_key();
+            window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some("all terminal output")
+            );
+        });
+    }
 
     #[cfg(target_os = "windows")]
     #[test]
